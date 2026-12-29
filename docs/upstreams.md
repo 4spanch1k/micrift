@@ -33,7 +33,7 @@ Hush AI documents NVIDIA Real-time RE-USE weights under an NVIDIA One-Way Noncom
 
 The callback must not perform disk/network I/O, model loading, logging, or blocking operations. A control thread handles device management and a dedicated worker owns inference and DSP state. All third-party versions, license files, and notices must be checked before integration or publication.
 
-No upstream code has been copied yet. No benchmarks have been run.
+No upstream source code has been copied into the project. See the local measurements below for the limited tests performed.
 
 ## Prototype component choices
 
@@ -54,3 +54,13 @@ The prototype uses a preallocated SPSC queue and linear interpolation with a que
 On a CPAL stream error, a five-second callback stall, or a change in default input, Micrift drops both streams and retries every two seconds. It also retries device discovery and stream creation failures. A local test temporarily changed the default input from the built-in microphone to BlackHole, then restored it. Micrift stopped routing, refused the feedback-prone selection, and resumed after restoration. The original system setting was restored. This is a default-device change test, not a physical unplug/replug test; identically named devices and other virtual feedback paths are not distinguished. CPAL's macOS backend itself uses a mutex in its error path, so its internals are not a proof that every library callback is lock-free.
 
 The displayed latency estimate uses CPAL capture/playback timestamps for one frame per output callback, binned to whole milliseconds; values at or above 200 ms share the last bin. CPAL 0.15.3's macOS backend estimates capture and playback offsets using buffer duration. These percentiles are not independently measured acoustic or application-to-application latency.
+
+## Ten-minute local run (2026-12-29)
+
+Tested commit `83a6048` in release mode on a MacBook Air M4, macOS 27.2.1, with the built-in microphone as input and BlackHole 2ch as output, both at 48 kHz. The bypass-mode process ran for 601.4 seconds before the test stopped it. It logged 120 reports, no stream restarts, zero dropped input frames and zero output frames filled with silence. These are Micrift queue counters, not a count of all possible Core Audio or downstream application glitches. During the run, a five-second FFmpeg capture from BlackHole contained non-silent audio (mean -49.6 dBFS, peak -35.7 dBFS); no audio was saved. This does not verify signal identity or subjective quality.
+
+The final cumulative CPAL timestamp estimate was p50 57 ms and p95 57 ms, in 1 ms bins. These figures depend on CPAL's approximated device-buffer timestamps and do not measure the complete microphone-to-listener path. They are not an independent loopback measurement.
+
+Process CPU time and RSS were sampled at roughly five-second intervals over 541.2 seconds of the run (109 observations). CPU time divided by elapsed wall time averaged 0.486% of one core, with a maximum five-second interval of 0.599%; mean RSS was 17,920 KiB and peak RSS was 18,016 KiB. These figures cover Micrift's process only, not `coreaudiod`, BlackHole, or the FFmpeg observer. This is a single short soak on one machine, not a performance comparison or a guarantee of long-term stability. The virtual and physical devices used here do not establish behavior across independently drifting physical clocks; the ±1000 ppm checks above are simulated.
+
+Local `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (5 tests), and `cargo build --release` passed. GitHub reported that an earlier CI job could not start because the account was locked due to a billing issue; the workflow itself has not been verified remotely.
