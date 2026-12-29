@@ -7,3 +7,4 @@ license = "Apache-2.0"
 [dependencies]
 cpal = "0.15.3"
 rtrb = "0.3.2"
+signalsmith-stretch = "=0.1.3"

@@ -8,12 +8,21 @@ use std::time::Duration;
 const SAMPLE_RATE: u32 = 48_000;
 const QUEUE_FRAMES: usize = 4_800;
 const TARGET_FRAMES: usize = 960;
+const VOICE_BLOCK: usize = 256;
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Bypass,
+    Gain,
+    Voice,
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let effect = match std::env::args().nth(1).as_deref() {
-        None | Some("bypass") => false,
-        Some("gain") => true,
-        _ => return Err("Usage: micrift [bypass|gain]".into()),
+        None | Some("bypass") => Mode::Bypass,
+        Some("gain") => Mode::Gain,
+        Some("voice") => Mode::Voice,
+        _ => return Err("Usage: micrift [bypass|gain|voice]".into()),
     };
     loop {
         if let Err(error) = run_streams(effect) {
@@ -23,7 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
+fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
     let host = cpal::default_host();
     let input = host
         .default_input_device()
@@ -49,9 +58,19 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
             "Both devices must use 48 kHz f32 audio; set sample rate in Audio MIDI Setup".into(),
         );
     }
+    let original_input = (
+        input_config.sample_rate().0,
+        input_config.channels(),
+        input_config.sample_format(),
+    );
+    let original_output = (
+        output_config.sample_rate().0,
+        output_config.channels(),
+        output_config.sample_format(),
+    );
     let input_channels = input_config.channels() as usize;
     let output_channels = output_config.channels() as usize;
-    let (mut producer, mut consumer) = rtrb::RingBuffer::<AudioSample>::new(QUEUE_FRAMES);
+    let (mut producer, consumer) = rtrb::RingBuffer::<AudioSample>::new(QUEUE_FRAMES);
     let dropped = Arc::new(AtomicU64::new(0));
     let missing = Arc::new(AtomicU64::new(0));
     let input_ticks = Arc::new(AtomicU64::new(0));
@@ -83,6 +102,21 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
         move |_| input_failed.store(true, Ordering::Relaxed),
         None,
     )?;
+    let mut voice_worker = None;
+    let mut consumer = if matches!(effect, Mode::Voice) {
+        let (producer, output) = rtrb::RingBuffer::new(QUEUE_FRAMES);
+        let running = Arc::new(AtomicBool::new(true));
+        let worker_running = Arc::clone(&running);
+        let handle =
+            std::thread::spawn(move || voice_processing(consumer, producer, worker_running));
+        voice_worker = Some(VoiceWorker {
+            running,
+            handle: Some(handle),
+        });
+        output
+    } else {
+        consumer
+    };
     let output_missing = Arc::clone(&missing);
     let output_progress = Arc::clone(&output_ticks);
     let output_failed = Arc::clone(&failed);
@@ -95,7 +129,11 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
             let step = drift_step(consumer.slots());
             let mut measured = false;
             for (index, frame) in data.chunks_exact_mut(output_channels).enumerate() {
-                let sample = resampler.next(&mut consumer, step);
+                let sample = if matches!(effect, Mode::Voice) {
+                    consumer.pop().ok()
+                } else {
+                    resampler.next(&mut consumer, step)
+                };
                 let value = match sample {
                     Some(sample) => {
                         if !measured {
@@ -117,17 +155,22 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
                         0.0
                     }
                 };
-                frame.fill(process(value, effect));
+                frame.fill(process(value, matches!(effect, Mode::Gain)));
             }
         },
         move |_| output_failed.store(true, Ordering::Relaxed),
         None,
     )?;
+    let voice_worker = voice_worker;
     input_stream.play()?;
     output_stream.play()?;
     println!(
         "Input: {input_name} -> BlackHole 2ch; mode: {}",
-        if effect { "gain" } else { "bypass" }
+        match effect {
+            Mode::Bypass => "bypass",
+            Mode::Gain => "gain",
+            Mode::Voice => "voice",
+        }
     );
     println!("Press Ctrl+C to stop. Counters reset after reconnect.");
     let mut previous_input = 0;
@@ -143,10 +186,21 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
             percentile(&latency, 50),
             percentile(&latency, 95)
         );
-        if failed.load(Ordering::Relaxed)
-            || input_count == previous_input
-            || output_count == previous_output
-        {
+        if voice_worker.as_ref().is_some_and(|worker| {
+            worker
+                .handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_finished())
+        }) {
+            return Err("Voice processing stopped".into());
+        }
+        if stream_stopped(
+            failed.load(Ordering::Relaxed),
+            input_count,
+            previous_input,
+            output_count,
+            previous_output,
+        ) {
             return Err("Audio stream stopped".into());
         }
         if host
@@ -157,8 +211,102 @@ fn run_streams(effect: bool) -> Result<(), Box<dyn Error>> {
         {
             return Err("Default input changed".into());
         }
+        let current_input = input.default_input_config()?;
+        let current_output = output.default_output_config()?;
+        if format_changed(
+            original_input,
+            (
+                current_input.sample_rate().0,
+                current_input.channels(),
+                current_input.sample_format(),
+            ),
+        ) || format_changed(
+            original_output,
+            (
+                current_output.sample_rate().0,
+                current_output.channels(),
+                current_output.sample_format(),
+            ),
+        ) {
+            return Err("Audio device format changed".into());
+        }
         previous_input = input_count;
         previous_output = output_count;
+    }
+}
+
+fn format_changed(original: (u32, u16, SampleFormat), current: (u32, u16, SampleFormat)) -> bool {
+    original != current
+}
+
+fn stream_stopped(
+    error: bool,
+    input: u64,
+    previous_input: u64,
+    output: u64,
+    previous_output: u64,
+) -> bool {
+    error || input == previous_input || output == previous_output
+}
+
+struct VoiceWorker {
+    running: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for VoiceWorker {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            if handle.join().is_err() {
+                eprintln!("Voice processing thread panicked");
+            }
+        }
+    }
+}
+
+fn voice_processing(
+    mut input: rtrb::Consumer<AudioSample>,
+    mut output: rtrb::Producer<AudioSample>,
+    running: Arc<AtomicBool>,
+) {
+    let mut stretch = signalsmith_stretch::Stretch::preset_cheaper(1, SAMPLE_RATE);
+    stretch.set_transpose_factor_semitones(4.0, None);
+    stretch.set_formant_factor_semitones(2.0, true);
+    let mut resampler = DriftResampler::default();
+    let mut source = [0.0_f32; VOICE_BLOCK];
+    let mut processed = [0.0_f32; VOICE_BLOCK];
+    while running.load(Ordering::Relaxed) {
+        if output.slots() < VOICE_BLOCK || input.slots() < VOICE_BLOCK + 2 {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let step = drift_step(input.slots());
+        let mut ready = true;
+        for sample in &mut source {
+            if let Some(value) = resampler.next(&mut input, step) {
+                *sample = value.value;
+            } else {
+                ready = false;
+                break;
+            }
+        }
+        if !ready {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        stretch.process(source, &mut processed);
+        for value in processed {
+            if output
+                .push(AudioSample {
+                    value,
+                    captured: None,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
     }
 }
 
@@ -313,5 +461,49 @@ mod tests {
             }
             assert!((100..2_000).contains(&consumer.slots()));
         }
+    }
+    #[test]
+    fn stalled_or_failed_stream_needs_restart() {
+        assert!(!stream_stopped(false, 2, 1, 2, 1));
+        assert!(stream_stopped(true, 2, 1, 2, 1));
+        assert!(stream_stopped(false, 1, 1, 2, 1));
+        assert!(stream_stopped(false, 2, 1, 1, 1));
+        assert!(!stream_stopped(false, 3, 2, 3, 2));
+    }
+
+    #[test]
+    fn signalsmith_shifts_a_tone() {
+        let mut stretch = signalsmith_stretch::Stretch::preset_cheaper(1, SAMPLE_RATE);
+        stretch.set_transpose_factor_semitones(4.0, None);
+        stretch.set_formant_factor_semitones(2.0, true);
+        let mut output = Vec::new();
+        for block in 0..375 {
+            let mut input = [0.0; VOICE_BLOCK];
+            for (i, sample) in input.iter_mut().enumerate() {
+                let frame = block * VOICE_BLOCK + i;
+                *sample = (2.0 * std::f32::consts::PI * 220.0 * frame as f32 / SAMPLE_RATE as f32)
+                    .sin()
+                    * 0.2;
+            }
+            let mut shifted = [0.0; VOICE_BLOCK];
+            stretch.process(input, &mut shifted);
+            output.extend(shifted);
+        }
+        let tail = &output[48_000..96_000];
+        let crossings = tail
+            .windows(2)
+            .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)
+            .count();
+        assert!(
+            (267..=288).contains(&crossings),
+            "unexpected pitch: {crossings} Hz"
+        );
+    }
+    #[test]
+    fn changed_rate_requires_rebuilding_streams() {
+        let initial = (48_000, 1, SampleFormat::F32);
+        assert!(!format_changed(initial, initial));
+        assert!(format_changed(initial, (44_100, 1, SampleFormat::F32)));
+        assert!(format_changed(initial, (48_000, 2, SampleFormat::F32)));
     }
 }
