@@ -34,3 +34,17 @@ The first proof of concept will capture 48 kHz mono PCM, apply a selectable loca
 ## License
 
 Micrift is licensed under [Apache-2.0](LICENSE). Third-party components and model weights retain their own licenses; their notices and distribution conditions must be preserved. Micrift is not affiliated with Voicemod, NVIDIA, or the upstream projects.
+
+## Audio prototype
+
+On macOS, install Rust and BlackHole 2ch separately. In Audio MIDI Setup, set the default physical input and BlackHole to 48 kHz. Grant microphone access to the terminal or application running Micrift. In Discord or OBS, select **BlackHole 2ch** as the microphone.
+
+```sh
+cargo run --release -- bypass
+# Or reduce the level by 6 dB (multiply by 0.5):
+cargo run --release -- gain
+```
+
+Stop with Ctrl+C. The mode is selected at startup; there is no live switching. The program copies the first input channel to all output channels. Both default device configurations must be 48 kHz, 32-bit floating-point PCM. Every five seconds it reports cumulative dropped input frames and output frames filled with silence. A stream error stops the program; reconnect the device and restart it.
+
+This is an experimental routing prototype. Independent device clocks can drift and eventually cause dropped or missing frames. It has no clock-drift compensation, automatic reconnection, pitch/formant shifting, denoising, latency percentiles, CPU/RAM measurements, or verified click-free switching. The queue can hold up to 100 ms; this is not an end-to-end latency measurement. Do not use it as evidence of production readiness.

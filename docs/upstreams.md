@@ -34,3 +34,13 @@ Hush AI documents NVIDIA Real-time RE-USE weights under an NVIDIA One-Way Noncom
 The callback must not perform disk/network I/O, model loading, logging, or blocking operations. A control thread handles device management and a dedicated worker owns inference and DSP state. All third-party versions, license files, and notices must be checked before integration or publication.
 
 No upstream code has been copied yet. No benchmarks have been run.
+
+## Prototype component choices
+
+The initial routing experiment uses CPAL for device streams and rtrb for a preallocated single-producer/single-consumer queue. Both upstream repositories declare Apache-2.0. BlackHole remains a separately installed device, not a bundled component. A fixed gain is the first DSP experiment; it does not implement pitch shifting or denoising. The remaining candidates and model licenses require a source-level and distribution review before adoption. No third-party source code has been copied into Micrift.
+
+## Local smoke test (2026-12-29)
+
+MacBook Air M4, macOS, Xcode 27.2, Rust 1.101.0; built-in microphone and separately installed BlackHole 2ch both reported 48 kHz. Release builds started in bypass for approximately 12 seconds and gain for approximately 10 seconds. The displayed counters reported zero dropped and zero missing frames during those short runs. This alone does not establish that the microphone delivered non-silent samples or that another application received the output. No listening, loopback correlation, reconnect, long-duration, or Discord/OBS test was completed. One `ps` sample during the gain run reported 0.0% CPU and RSS 17,600 KiB; it is a single snapshot, not a benchmark.
+
+`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (2 tests), and `cargo build --release` passed locally. GitHub Actions results remain to be checked after pushing.
