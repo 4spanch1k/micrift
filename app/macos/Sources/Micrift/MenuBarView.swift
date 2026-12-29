@@ -33,7 +33,9 @@ struct MenuBarView: View {
                 Text("Mute mic").frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            LabeledContent("Input", value: model.microphone.isEmpty ? "No microphone" : model.microphone)
+            Picker("Input", selection: $model.microphone) {
+                ForEach(model.microphones, id: \.self) { Text($0).tag($0) }
+            }
             HStack {
                 Button {
                     openWindow(id: "main")

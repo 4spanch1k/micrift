@@ -69,18 +69,18 @@ public enum EngineMode: String, CaseIterable, Identifiable, Sendable {
     /// Signalsmith window and interval in frames at 48 kHz.
     public var frames: (window: UInt32, interval: UInt32) {
         switch self {
-        case .performance: (960, 240)
-        case .balanced: (1920, 480)
-        case .quality: (2880, 720)
+        case .performance: (2880, 720)
+        case .balanced: (4096, 1024)
+        case .quality: (5760, 1440)
         }
     }
 
     /// Signalsmith-reported processing latency, not end-to-end latency.
     public var processingDelayMs: Int {
         switch self {
-        case .performance: 20
-        case .balanced: 40
-        case .quality: 60
+        case .performance: 60
+        case .balanced: 85
+        case .quality: 120
         }
     }
 }

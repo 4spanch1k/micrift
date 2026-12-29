@@ -37,9 +37,9 @@ fn parse_mode(args: &[String]) -> Result<(Mode, Params), Box<dyn Error>> {
         [mode] if mode == "voice" => Ok(voice((0, 0))),
         [mode, preset] if mode == "voice" => {
             let config = match preset.as_str() {
-                "performance" => (960, 240),
-                "balanced" => (1920, 480),
-                "quality" => (2880, 720),
+                "performance" => (2880, 720),
+                "balanced" => (4096, 1024),
+                "quality" => (5760, 1440),
                 _ => return Err("Unknown voice preset".into()),
             };
             Ok(voice(config))
@@ -70,7 +70,7 @@ mod tests {
         let (mode, params) =
             parse_mode(&["voice".into(), "balanced".into(), "--denoise".into()]).unwrap();
         assert_eq!(mode, Mode::Voice);
-        assert_eq!(params.window, (1920, 480));
+        assert_eq!(params.window, (4096, 1024));
         assert!(params.denoise);
     }
 }

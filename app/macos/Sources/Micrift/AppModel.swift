@@ -7,14 +7,30 @@ import Observation
 /// UI state, kept in step with the Rust engine about 30 times a second.
 @MainActor @Observable
 final class AppModel {
-    var point = VoicePreset.builtIn[2].point
-    var engineMode = EngineMode.balanced
+    var point = AppModel.savedPoint() {
+        didSet {
+            defaults.set(point.pitch, forKey: "pitch")
+            defaults.set(point.formant, forKey: "formant")
+        }
+    }
+    var engineMode = EngineMode.allCases.first {
+        $0.title == UserDefaults.standard.string(forKey: "engineMode")
+    } ?? .balanced {
+        didSet { defaults.set(engineMode.title, forKey: "engineMode") }
+    }
     var voiceOn = true
-    var removeNoise = true
+    var removeNoise = UserDefaults.standard.object(forKey: "removeNoise") as? Bool ?? true {
+        didSet { defaults.set(removeNoise, forKey: "removeNoise") }
+    }
     var muted = false
     /// True while Space is held to compare with the unprocessed voice.
     var comparing = false
-    var microphone = ""
+    /// Empty when there is none. Falls back to another while the chosen one is unplugged.
+    var microphone = "" {
+        didSet {
+            if !choosingAutomatically && !microphone.isEmpty { defaults.set(microphone, forKey: "microphone") }
+        }
+    }
 
     private(set) var micAccess = AVCaptureDevice.authorizationStatus(for: .audio)
     private(set) var microphones: [String] = []
@@ -23,6 +39,8 @@ final class AppModel {
     private(set) var inputLevels: [Float] = []
     private(set) var outputLevels: [Float] = []
 
+    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private var choosingAutomatically = false
     @ObservationIgnored private let engine = Engine()
     @ObservationIgnored private var activeMicrophone: String?
 
@@ -57,7 +75,7 @@ final class AppModel {
         case .failed: return engineStatus.error
         case .running:
             let lost = engineStatus.dropped + engineStatus.missing
-            return lost == 0 ? "Live" : "Live · \(lost) frames lost"
+            return lost < 480 ? "Live" : "Live · \(lost / 48) ms of audio lost"
         }
     }
 
@@ -77,12 +95,25 @@ final class AppModel {
         if blackHole != hasBlackHole { hasBlackHole = blackHole }
         let names = Engine.microphones()
         if names != microphones { microphones = names }
-        if !names.contains(microphone) { microphone = names.first ?? "" }
+        // The user's choice wins over an automatic fallback, which is never saved.
+        choosingAutomatically = true
+        defer { choosingAutomatically = false }
+        if let chosen = defaults.string(forKey: "microphone"), names.contains(chosen) {
+            if microphone != chosen { microphone = chosen }
+        } else if !names.contains(microphone) {
+            microphone = names.first ?? ""
+        }
     }
 
     func requestMicAccess() async {
         _ = await AVCaptureDevice.requestAccess(for: .audio)
         refreshDevices()
+    }
+
+    private static func savedPoint() -> VoicePoint {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "pitch") != nil else { return VoicePreset.builtIn[2].point }
+        return VoicePoint(pitch: defaults.double(forKey: "pitch"), formant: defaults.double(forKey: "formant"))
     }
 
     private func sync(updateLevels: Bool) {
@@ -105,9 +136,9 @@ final class AppModel {
 
         let status = engine.status()
         if status != engineStatus { engineStatus = status }
-        // Levels nobody can see are not worth redrawing. The status item is not a window.
+        // Levels nobody can see are not worth redrawing. The status item always exists.
         let onScreen = NSApp.windows.contains {
-            $0.level != .statusBar && $0.occlusionState.contains(.visible)
+            !$0.className.contains("StatusBar") && $0.occlusionState.contains(.visible)
         }
         guard updateLevels && onScreen else { return }
         let levels = status.state == .running ? engine.waveform(blocks: 150) : (input: [], output: [])

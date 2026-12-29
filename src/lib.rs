@@ -17,6 +17,10 @@ const SAMPLE_RATE: u32 = 48_000;
 const QUEUE_FRAMES: usize = 4_800;
 const TARGET_FRAMES: usize = 960;
 const VOICE_BLOCK: usize = 480;
+/// Above 8 kHz the pitch shift eases off, which keeps consonants from sounding metallic.
+const TONALITY_LIMIT: f32 = 8_000.0 / SAMPLE_RATE as f32;
+/// Processed audio kept ahead of the output device (20 ms).
+const OUTPUT_TARGET: usize = 960;
 const TICK: Duration = Duration::from_millis(50);
 /// Stream health is checked every 5 s.
 const HEALTH_TICKS: u32 = 100;
@@ -236,6 +240,7 @@ fn run_streams(
     let output_latency = Arc::clone(&latency);
     let output_shared = Arc::clone(shared);
     let mut resampler = DriftResampler::default();
+    let mut started = false;
     let output_stream = output.build_output_stream(
         &StreamConfig::from(output_config),
         move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
@@ -250,6 +255,7 @@ fn run_streams(
                 };
                 let value = match sample {
                     Some(sample) => {
+                        started = true;
                         if !measured {
                             if let Some(delay) = info
                                 .timestamp()
@@ -265,7 +271,10 @@ fn run_streams(
                         sample.value
                     }
                     None => {
-                        output_missing.fetch_add(1, Ordering::Relaxed);
+                        // Silence before the first sample is startup, not loss.
+                        if started {
+                            output_missing.fetch_add(1, Ordering::Relaxed);
+                        }
                         0.0
                     }
                 };
@@ -416,6 +425,11 @@ fn new_stretch((window, interval): (usize, usize)) -> signalsmith_stretch::Stret
     stretch
 }
 
+/// Whether the worker should process another block, given the frames waiting on each side.
+fn block_ready(input_queued: usize, output_queued: usize) -> bool {
+    output_queued < OUTPUT_TARGET && input_queued >= VOICE_BLOCK + 2
+}
+
 fn voice_processing(
     mut input: rtrb::Consumer<AudioSample>,
     mut output: rtrb::Producer<AudioSample>,
@@ -423,6 +437,8 @@ fn voice_processing(
     shared: Arc<Shared>,
 ) {
     let mut config = None;
+    // 0 is the dry voice, 1 the shifted one.
+    let mut wet = None;
     let mut stretch = None;
     let mut shift = None;
     let mut noise: Option<Box<nnnoiseless::DenoiseState>> = None;
@@ -432,7 +448,7 @@ fn voice_processing(
     let mut source = [0.0_f32; VOICE_BLOCK];
     let mut processed = [0.0_f32; VOICE_BLOCK];
     while running.load(Ordering::Relaxed) {
-        if output.slots() < VOICE_BLOCK || input.slots() < VOICE_BLOCK + 2 {
+        if !block_ready(input.slots(), QUEUE_FRAMES - output.slots()) {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
@@ -465,7 +481,7 @@ fn voice_processing(
         };
         if shift != Some((params.pitch, params.formant)) {
             shift = Some((params.pitch, params.formant));
-            stretch.set_transpose_factor_semitones(params.pitch, None);
+            stretch.set_transpose_factor_semitones(params.pitch, Some(TONALITY_LIMIT));
             stretch.set_formant_factor_semitones(params.formant, true);
         }
         let microphone_peak = peak(&source);
@@ -484,7 +500,14 @@ fn voice_processing(
         // The stretcher keeps running while the voice is off, so that switching
         // it back on does not replay stale audio.
         stretch.process(source, &mut processed);
-        let block = if params.voice { &processed } else { &source };
+        let target = if params.voice { 1.0 } else { 0.0 };
+        let from: f32 = *wet.get_or_insert(target);
+        wet = Some(target);
+        for (index, (out, dry)) in processed.iter_mut().zip(source).enumerate() {
+            let mix = from + (target - from) * (index + 1) as f32 / VOICE_BLOCK as f32;
+            *out = dry + (*out - dry) * mix;
+        }
+        let block = &processed;
         shared.push_levels(
             microphone_peak,
             if params.muted { 0.0 } else { peak(block) },
@@ -662,6 +685,42 @@ mod tests {
         }
     }
     #[test]
+    fn worker_does_not_pile_up_latency() {
+        const CALLBACK: usize = 512;
+        // Microphone clock relative to the output clock.
+        for drift in [0.999, 1.0, 1.001] {
+            let (mut mic, mut input) = rtrb::RingBuffer::new(QUEUE_FRAMES);
+            let mut resampler = DriftResampler::default();
+            let sample = AudioSample {
+                value: 0.5,
+                captured: None,
+            };
+            let (mut output, mut fraction, mut underruns, mut worst) = (0_usize, 0.0_f64, 0, 0);
+            // 60 s of device callbacks, the worker running whenever it is allowed to.
+            for callback in 0..5_625 {
+                fraction += CALLBACK as f64 * drift;
+                for _ in 0..fraction as usize {
+                    assert!(mic.push(sample).is_ok(), "input overflowed");
+                }
+                fraction -= fraction.floor();
+                while block_ready(input.slots(), output) {
+                    let step = drift_step(input.slots());
+                    if (0..VOICE_BLOCK).any(|_| resampler.next(&mut input, step).is_none()) {
+                        break;
+                    }
+                    output += VOICE_BLOCK;
+                }
+                if callback > 1_000 {
+                    worst = worst.max(input.slots() + output);
+                    underruns += usize::from(output < CALLBACK);
+                }
+                output = output.saturating_sub(CALLBACK);
+            }
+            assert_eq!(underruns, 0, "drift {drift}");
+            assert!(worst <= 3_000, "drift {drift}: {worst} frames queued");
+        }
+    }
+    #[test]
     fn stalled_or_failed_stream_needs_restart() {
         assert!(!stream_stopped(false, 2, 1, 2, 1));
         assert!(stream_stopped(true, 2, 1, 2, 1));
@@ -733,15 +792,16 @@ mod tests {
                 voice_processing(consumer, producer, worker_running, shared)
             });
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while output.slots() < 2400 && std::time::Instant::now() < deadline {
+            // Consume as the output device would: the worker only runs slightly ahead.
+            let mut samples = Vec::new();
+            while samples.len() < 2400 && std::time::Instant::now() < deadline {
+                while let Ok(sample) = output.pop() {
+                    samples.push(sample.value);
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
             running.store(false, Ordering::Relaxed);
             worker.join().unwrap();
-            let mut samples = Vec::new();
-            while let Ok(sample) = output.pop() {
-                samples.push(sample.value);
-            }
             assert!(samples.len() >= 2400);
             assert!(samples.iter().all(|sample| sample.is_finite()));
             assert!(samples.iter().any(|sample| sample.abs() > 0.001));

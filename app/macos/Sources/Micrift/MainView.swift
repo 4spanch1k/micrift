@@ -31,12 +31,22 @@ struct MainView: View {
                 .lineLimit(1)
                 .help(model.engineLine)
             Spacer()
-            Text("\(model.microphone.isEmpty ? "No microphone" : model.microphone)  →  BlackHole 2ch")
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 16)
-                .frame(height: 32)
-                .glassPanel(cornerRadius: 16)
+            Menu {
+                Picker("Microphone", selection: $model.microphone) {
+                    ForEach(model.microphones, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text("\(model.microphone.isEmpty ? "No microphone" : model.microphone)  →  BlackHole 2ch")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .frame(height: 32)
+            .glassPanel(cornerRadius: 16)
+            .help("Choose the microphone")
         }
         .frame(height: 32)
     }

@@ -21,7 +21,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
-            window: (1920, 480),
+            window: (4096, 1024),
             pitch: 4.0,
             formant: 2.0,
             voice: true,
