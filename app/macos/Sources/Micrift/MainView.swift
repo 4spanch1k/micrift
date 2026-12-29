@@ -21,10 +21,15 @@ struct MainView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Text("Micrift").font(.headline).padding(.leading, 76)
-            // Keeps the demo from being mistaken for working audio processing.
-            Text("UI preview · audio engine not connected")
+            Circle()
+                .fill(model.isLive ? Color.green : .orange)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(model.engineLine)
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
+                .help(model.engineLine)
             Spacer()
             Text("\(model.microphone.isEmpty ? "No microphone" : model.microphone)  →  BlackHole 2ch")
                 .font(.callout.weight(.medium))
@@ -37,7 +42,7 @@ struct MainView: View {
     }
 
     private var inspector: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             readout("Pitch", model.point.pitch)
             readout("Formant", model.point.formant)
             Divider()
@@ -54,8 +59,10 @@ struct MainView: View {
                 }
             }
             Spacer(minLength: 0)
+            WaveformView(title: "In", model: model, signal: \.inputLevels)
+            WaveformView(title: "Out", model: model, signal: \.outputLevels, color: Color(hex: 0x8DF5E4))
         }
-        .padding(16)
+        .padding(14)
         .glassPanel()
     }
 
@@ -65,7 +72,7 @@ struct MainView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value, format: .number.precision(.fractionLength(1))
                     .sign(strategy: .always(includingZero: false)))
-                    .font(.system(size: 40, weight: .light).monospacedDigit())
+                    .font(.system(size: 34, weight: .light).monospacedDigit())
                 Text("st").font(.caption).foregroundStyle(.white.opacity(0.65))
             }
         }
@@ -85,7 +92,7 @@ struct MainView: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .frame(height: 26)
             .background(.white.opacity(selected ? 0.24 : 0), in: .rect(cornerRadius: 10))
             .contentShape(.rect)
         }
@@ -99,7 +106,7 @@ struct MainView: View {
                 model.voiceOn.toggle()
             } label: {
                 HStack {
-                    Text(model.comparing ? "Comparing: original voice" : model.voiceOn ? "Voice is on" : "Voice is off")
+                    Text(!model.isLive ? "Not running" : model.comparing ? "Comparing: original voice" : model.voiceOn ? "Voice is on" : "Voice is off")
                         .font(.title3.weight(.semibold))
                     Spacer()
                     Text("Hold Space to compare").font(.callout).opacity(0.65)
@@ -130,7 +137,7 @@ struct MainView: View {
         }
     }
 
-    private var lit: Bool { model.voiceOn && !model.comparing }
+    private var lit: Bool { model.isLive && model.voiceOn && !model.comparing }
 }
 
 /// Tracks Space being held in this window. SwiftUI's `onKeyPress` can miss the key-up,

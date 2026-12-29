@@ -21,6 +21,10 @@ struct MenuBarView: View {
                     presetChip(preset)
                 }
             }
+            HStack(spacing: 12) {
+                WaveformView(title: "In", model: model, signal: \.inputLevels)
+                WaveformView(title: "Out", model: model, signal: \.outputLevels, color: Color(hex: 0x8DF5E4))
+            }
             Divider()
             Toggle(isOn: $model.removeNoise) {
                 Text("Remove noise").frame(maxWidth: .infinity, alignment: .leading)
@@ -30,7 +34,6 @@ struct MenuBarView: View {
             }
             Divider()
             LabeledContent("Input", value: model.microphone.isEmpty ? "No microphone" : model.microphone)
-            Text("UI preview · audio engine not connected").font(.caption).opacity(0.7)
             HStack {
                 Button {
                     openWindow(id: "main")

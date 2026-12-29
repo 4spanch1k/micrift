@@ -3,6 +3,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+export MACOSX_DEPLOYMENT_TARGET=26.0
+cargo build --release --lib --manifest-path ../../Cargo.toml
+# SwiftPM does not notice a changed static library, so force a relink.
+rm -f "$(swift build -c release --show-bin-path)/Micrift"
 swift build -c release
 app=build/Micrift.app
 rm -rf "$app"

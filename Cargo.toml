@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 cpal = "0.15.3"
 nnnoiseless = { version = "=0.5.2", default-features = false }

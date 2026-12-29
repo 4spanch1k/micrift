@@ -23,6 +23,12 @@ Micrift is an independent, local-first voice processing project for macOS, built
 - Keep signal processing local by default; do not require a cloud account for the core workflow.
 - Measure end-to-end latency and audio quality on the same hardware, with the same audio format and settings, before making performance claims.
 
+## macOS app (experimental)
+
+A SwiftUI app in [`app/macos`](app/macos/README.md) runs this engine with live controls.
+It needs BlackHole 2ch; there is no own virtual microphone yet.
+[First measurements](docs/benchmarks/V4-app.md).
+
 ## Upstream research
 
 See [upstream candidates and licensing](docs/upstreams.md) for the projects being evaluated, where we intend to reuse code, and where we need an independent implementation.
