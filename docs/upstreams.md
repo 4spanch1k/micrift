@@ -46,3 +46,11 @@ MacBook Air M4, macOS, Xcode 27.2, Rust 1.101.0; built-in microphone and separat
 `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (2 tests), and `cargo build --release` passed locally. GitHub Actions results remain to be checked after pushing.
 
 An additional five-second FFmpeg capture from the BlackHole input while Micrift ran in bypass produced non-silent samples (mean -57.3 dBFS, peak -42.7 dBFS). The audio was analysed in memory and not saved. This checks that BlackHole receives a signal, but does not establish signal identity, audio quality, or latency.
+
+## Clock drift and stream recovery
+
+The prototype uses a preallocated SPSC queue and linear interpolation with a queue-occupancy controller, limited to a 0.5% rate change. It aims for 960 queued input frames at the output callback boundary; callback scheduling and hardware buffering add latency. Linear interpolation is inexpensive but changes the signal and has not been evaluated for voice quality. A deterministic test simulates two minutes at +1000 ppm and -1000 ppm without queue overflow or starvation; this does not establish performance for arbitrary clock drift or scheduling interruptions.
+
+On a CPAL stream error, a five-second callback stall, or a change in default input, Micrift drops both streams and retries every two seconds. It also retries device discovery and stream creation failures. A local test temporarily changed the default input from the built-in microphone to BlackHole, then restored it. Micrift stopped routing, refused the feedback-prone selection, and resumed after restoration. The original system setting was restored. This is a default-device change test, not a physical unplug/replug test; identically named devices and other virtual feedback paths are not distinguished. CPAL's macOS backend itself uses a mutex in its error path, so its internals are not a proof that every library callback is lock-free.
+
+The displayed latency estimate uses CPAL capture/playback timestamps for one frame per output callback, binned to whole milliseconds; values at or above 200 ms share the last bin. CPAL 0.15.3's macOS backend estimates capture and playback offsets using buffer duration. These percentiles are not independently measured acoustic or application-to-application latency.
