@@ -8,13 +8,13 @@ use std::time::Duration;
 const SAMPLE_RATE: u32 = 48_000;
 const QUEUE_FRAMES: usize = 4_800;
 const TARGET_FRAMES: usize = 960;
-const VOICE_BLOCK: usize = 256;
+const VOICE_BLOCK: usize = 480;
 
 #[derive(Clone, Copy)]
 enum Mode {
     Bypass,
     Gain,
-    Voice(Option<(usize, usize)>),
+    Voice(Option<(usize, usize)>, bool),
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -29,22 +29,35 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn parse_mode(args: &[String]) -> Result<Mode, Box<dyn Error>> {
+    let denoise = args.last().is_some_and(|arg| arg == "--denoise");
+    let args = if denoise {
+        &args[..args.len() - 1]
+    } else {
+        args
+    };
     match args {
-        [] => Ok(Mode::Bypass),
-        [mode] if mode == "bypass" => Ok(Mode::Bypass),
-        [mode] if mode == "gain" => Ok(Mode::Gain),
-        [mode] if mode == "voice" => Ok(Mode::Voice(None)),
+        [] if !denoise => Ok(Mode::Bypass),
+        [mode] if mode == "bypass" && !denoise => Ok(Mode::Bypass),
+        [mode] if mode == "gain" && !denoise => Ok(Mode::Gain),
+        [mode] if mode == "voice" => Ok(Mode::Voice(None, denoise)),
+        [mode, preset] if mode == "voice" => {
+            let config = match preset.as_str() {
+                "performance" => (960, 240),
+                "balanced" => (1920, 480),
+                "quality" => (2880, 720),
+                _ => return Err("Unknown voice preset".into()),
+            };
+            Ok(Mode::Voice(Some(config), denoise))
+        }
         [mode, window, interval] if mode == "voice" => {
             let window: usize = window.parse()?;
             let interval: usize = interval.parse()?;
             if !(256..=8192).contains(&window) || interval < 64 || interval > window / 2 {
-                return Err(
-                    "Window must be 256–8192 frames; interval must be 64–window/2 frames".into(),
-                );
+                return Err("Window must be 256–8192 frames; interval must be 64–window/2 frames".into());
             }
-            Ok(Mode::Voice(Some((window, interval))))
+            Ok(Mode::Voice(Some((window, interval)), denoise))
         }
-        _ => Err("Usage: micrift [bypass|gain|voice [window interval]]".into()),
+        _ => Err("Usage: micrift [bypass|gain|voice [performance|balanced|quality|window interval] [--denoise]]".into()),
     }
 }
 
@@ -119,12 +132,12 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
         None,
     )?;
     let mut voice_worker = None;
-    let mut consumer = if let Mode::Voice(config) = effect {
+    let mut consumer = if let Mode::Voice(config, denoise) = effect {
         let (producer, output) = rtrb::RingBuffer::new(QUEUE_FRAMES);
         let running = Arc::new(AtomicBool::new(true));
         let worker_running = Arc::clone(&running);
         let handle = std::thread::spawn(move || {
-            voice_processing(consumer, producer, worker_running, config)
+            voice_processing(consumer, producer, worker_running, config, denoise)
         });
         voice_worker = Some(VoiceWorker {
             running,
@@ -146,7 +159,7 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
             let step = drift_step(consumer.slots());
             let mut measured = false;
             for (index, frame) in data.chunks_exact_mut(output_channels).enumerate() {
-                let sample = if matches!(effect, Mode::Voice(_)) {
+                let sample = if matches!(effect, Mode::Voice(..)) {
                     consumer.pop().ok()
                 } else {
                     resampler.next(&mut consumer, step)
@@ -186,7 +199,8 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
         match effect {
             Mode::Bypass => "bypass",
             Mode::Gain => "gain",
-            Mode::Voice(_) => "voice",
+            Mode::Voice(_, true) => "voice + denoise",
+            Mode::Voice(_, false) => "voice",
         }
     );
     println!("Press Ctrl+C to stop. Counters reset after reconnect.");
@@ -287,6 +301,7 @@ fn voice_processing(
     mut output: rtrb::Producer<AudioSample>,
     running: Arc<AtomicBool>,
     config: Option<(usize, usize)>,
+    denoise: bool,
 ) {
     let mut stretch = match config {
         Some((window, interval)) => signalsmith_stretch::Stretch::new(1, window, interval),
@@ -299,6 +314,9 @@ fn voice_processing(
     );
     stretch.set_transpose_factor_semitones(4.0, None);
     stretch.set_formant_factor_semitones(2.0, true);
+    let mut noise = denoise.then(nnnoiseless::DenoiseState::new);
+    let mut noise_input = [0.0_f32; VOICE_BLOCK];
+    let mut noise_output = [0.0_f32; VOICE_BLOCK];
     let mut resampler = DriftResampler::default();
     let mut source = [0.0_f32; VOICE_BLOCK];
     let mut processed = [0.0_f32; VOICE_BLOCK];
@@ -320,6 +338,15 @@ fn voice_processing(
         if !ready {
             std::thread::sleep(Duration::from_millis(1));
             continue;
+        }
+        if let Some(state) = noise.as_mut() {
+            for (dst, sample) in noise_input.iter_mut().zip(source) {
+                *dst = sample.clamp(-1.0, 32767.0 / 32768.0) * 32768.0;
+            }
+            state.process_frame(&mut noise_output, &noise_input);
+            for (sample, denoised) in source.iter_mut().zip(noise_output) {
+                *sample = denoised / 32768.0;
+            }
         }
         stretch.process(source, &mut processed);
         for value in processed {
@@ -540,5 +567,56 @@ mod tests {
         assert!(parse_mode(&args("0", "0")).is_err());
         assert!(parse_mode(&args("1920", "1920")).is_err());
         assert!(parse_mode(&args("abc", "480")).is_err());
+        assert!(matches!(
+            parse_mode(&["voice".into(), "balanced".into(), "--denoise".into()]),
+            Ok(Mode::Voice(Some((1920, 480)), true))
+        ));
+    }
+    #[test]
+    fn voice_worker_outputs_audio_with_and_without_denoising() {
+        let mut outputs = Vec::new();
+        for denoise in [false, true] {
+            let (mut input, consumer) = rtrb::RingBuffer::new(QUEUE_FRAMES);
+            let (producer, mut output) = rtrb::RingBuffer::new(QUEUE_FRAMES);
+            for frame in 0..4000 {
+                let sample =
+                    (std::f32::consts::TAU * 220.0 * frame as f32 / SAMPLE_RATE as f32).sin() * 0.2;
+                input
+                    .push(AudioSample {
+                        value: sample,
+                        captured: None,
+                    })
+                    .unwrap();
+            }
+            let running = Arc::new(AtomicBool::new(true));
+            let worker_running = Arc::clone(&running);
+            let worker = std::thread::spawn(move || {
+                voice_processing(
+                    consumer,
+                    producer,
+                    worker_running,
+                    Some((960, 240)),
+                    denoise,
+                )
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while output.slots() < 2400 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            running.store(false, Ordering::Relaxed);
+            worker.join().unwrap();
+            let mut samples = Vec::new();
+            while let Ok(sample) = output.pop() {
+                samples.push(sample.value);
+            }
+            assert!(samples.len() >= 2400);
+            assert!(samples.iter().all(|sample| sample.is_finite()));
+            assert!(samples.iter().any(|sample| sample.abs() > 0.001));
+            outputs.push(samples);
+        }
+        assert!(outputs[0]
+            .iter()
+            .zip(&outputs[1])
+            .any(|(a, b)| (a - b).abs() > 0.001));
     }
 }
