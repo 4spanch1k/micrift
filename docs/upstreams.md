@@ -1,0 +1,36 @@
+# Upstream candidates and reuse policy
+
+Date: 2026-12-29
+
+Micrift will use existing permissively licensed components when possible. This is a research and integration plan, not a claim that any upstream has already been incorporated or benchmarked.
+
+| Candidate | Role | License / caveat | Decision |
+|---|---|---|---|
+| [Hush AI](https://github.com/alshell7/hush-ai) | Speech enhancement, bounded queues, drift control, live meters and virtual microphones | Repository license Apache-2.0; verify individual files and third-party model terms | Primary architectural reference; evaluate selective reuse of DeepFilterNet worker and routing |
+| [Lull](https://github.com/psanders/lull) | macOS microphone routing and speech cleanup | MIT app; driver derived from GPL-3.0 BlackHole | Reference app and driver integration. Do not assume the driver shares the app license |
+| [Hatsumi](https://github.com/rohitdevsol/hatsumi) | Real-time pitch/formant shifting and presets | GPL-2.0; includes Rubber Band, which is dual GPL/commercial | Functional reference; avoid copying GPL code into the Apache-2.0 engine |
+| [CPAL](https://github.com/RustAudio/cpal) | Cross-platform audio device I/O | Apache-2.0 | Candidate for capture/output |
+| [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) | Local speech denoising | MIT or Apache-2.0; verify exact release and model archive | Evaluate for Studio mode |
+| [nnnoiseless](https://github.com/jneem/nnnoiseless) | Pure Rust RNNoise-based denoising | BSD-3-Clause | Evaluate for Performance mode |
+| [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) / [Rust wrapper](https://github.com/colinmarc/signalsmith-stretch-rs) | Pitch and formant shifting | MIT; verify wrapper safety and actual algorithmic delay | Evaluate original voice effects |
+| [Rubato](https://github.com/HEnquist/rubato) | Sample-rate conversion | Verify pinned release license before adoption | Evaluate resampling and clock drift handling |
+| [rtrb](https://github.com/mgeier/rtrb) | Bounded SPSC audio queues | Verify pinned release license before adoption | Candidate real-time queue |
+| [BlackHole](https://github.com/ExistentialAudio/BlackHole) | Existing macOS loopback device | GPL-3.0; additional third-party binary/branding terms | Use separately installed development device for POC only; review distribution separately |
+| [Apple virtual audio driver sample](https://developer.apple.com/documentation/coreaudio/creating-an-audio-server-driver-plug-in) | Native system-wide virtual audio endpoint | Apple's sample terms and signing requirements | Evaluate for independently implemented production endpoint |
+
+## Important model limitation
+
+Hush AI documents NVIDIA Real-time RE-USE weights under an NVIDIA One-Way Noncommercial license. They are not approved for Micrift's commercial distribution. Start with DeepFilterNet or RNNoise, subject to pinned-version license checks.
+
+## Proposed proof of concept
+
+1. Enumerate devices and establish input/output streams.
+2. Pass mono audio at 48 kHz through a bounded queue with a transparent bypass mode.
+3. Compare RNNoise and DeepFilterNet on matching voice and noise fixtures.
+4. Integrate pitch/formant shifting and an output limiter.
+5. Route the signal into a separately installed loopback device and verify it in a calling app.
+6. Measure latency with an independent loopback correlation test; report p50/p95, CPU, process memory, and underrun counts. Include long-running stability and device reconnect tests.
+
+The callback must not perform disk/network I/O, model loading, logging, or blocking operations. A control thread handles device management and a dedicated worker owns inference and DSP state. All third-party versions, license files, and notices must be checked before integration or publication.
+
+No upstream code has been copied yet. No benchmarks have been run.
