@@ -14,21 +14,37 @@ const VOICE_BLOCK: usize = 256;
 enum Mode {
     Bypass,
     Gain,
-    Voice,
+    Voice(Option<(usize, usize)>),
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let effect = match std::env::args().nth(1).as_deref() {
-        None | Some("bypass") => Mode::Bypass,
-        Some("gain") => Mode::Gain,
-        Some("voice") => Mode::Voice,
-        _ => return Err("Usage: micrift [bypass|gain|voice]".into()),
-    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let effect = parse_mode(&args)?;
     loop {
         if let Err(error) = run_streams(effect) {
             eprintln!("{error}; retrying in 2 seconds");
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn parse_mode(args: &[String]) -> Result<Mode, Box<dyn Error>> {
+    match args {
+        [] => Ok(Mode::Bypass),
+        [mode] if mode == "bypass" => Ok(Mode::Bypass),
+        [mode] if mode == "gain" => Ok(Mode::Gain),
+        [mode] if mode == "voice" => Ok(Mode::Voice(None)),
+        [mode, window, interval] if mode == "voice" => {
+            let window: usize = window.parse()?;
+            let interval: usize = interval.parse()?;
+            if !(256..=8192).contains(&window) || interval < 64 || interval > window / 2 {
+                return Err(
+                    "Window must be 256–8192 frames; interval must be 64–window/2 frames".into(),
+                );
+            }
+            Ok(Mode::Voice(Some((window, interval))))
+        }
+        _ => Err("Usage: micrift [bypass|gain|voice [window interval]]".into()),
     }
 }
 
@@ -103,12 +119,13 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
         None,
     )?;
     let mut voice_worker = None;
-    let mut consumer = if matches!(effect, Mode::Voice) {
+    let mut consumer = if let Mode::Voice(config) = effect {
         let (producer, output) = rtrb::RingBuffer::new(QUEUE_FRAMES);
         let running = Arc::new(AtomicBool::new(true));
         let worker_running = Arc::clone(&running);
-        let handle =
-            std::thread::spawn(move || voice_processing(consumer, producer, worker_running));
+        let handle = std::thread::spawn(move || {
+            voice_processing(consumer, producer, worker_running, config)
+        });
         voice_worker = Some(VoiceWorker {
             running,
             handle: Some(handle),
@@ -129,7 +146,7 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
             let step = drift_step(consumer.slots());
             let mut measured = false;
             for (index, frame) in data.chunks_exact_mut(output_channels).enumerate() {
-                let sample = if matches!(effect, Mode::Voice) {
+                let sample = if matches!(effect, Mode::Voice(_)) {
                     consumer.pop().ok()
                 } else {
                     resampler.next(&mut consumer, step)
@@ -169,7 +186,7 @@ fn run_streams(effect: Mode) -> Result<(), Box<dyn Error>> {
         match effect {
             Mode::Bypass => "bypass",
             Mode::Gain => "gain",
-            Mode::Voice => "voice",
+            Mode::Voice(_) => "voice",
         }
     );
     println!("Press Ctrl+C to stop. Counters reset after reconnect.");
@@ -269,8 +286,17 @@ fn voice_processing(
     mut input: rtrb::Consumer<AudioSample>,
     mut output: rtrb::Producer<AudioSample>,
     running: Arc<AtomicBool>,
+    config: Option<(usize, usize)>,
 ) {
-    let mut stretch = signalsmith_stretch::Stretch::preset_cheaper(1, SAMPLE_RATE);
+    let mut stretch = match config {
+        Some((window, interval)) => signalsmith_stretch::Stretch::new(1, window, interval),
+        None => signalsmith_stretch::Stretch::preset_cheaper(1, SAMPLE_RATE),
+    };
+    println!(
+        "Signalsmith input/output latency: {}/{} frames",
+        stretch.input_latency(),
+        stretch.output_latency()
+    );
     stretch.set_transpose_factor_semitones(4.0, None);
     stretch.set_formant_factor_semitones(2.0, true);
     let mut resampler = DriftResampler::default();
@@ -473,7 +499,7 @@ mod tests {
 
     #[test]
     fn signalsmith_shifts_a_tone() {
-        let mut stretch = signalsmith_stretch::Stretch::preset_cheaper(1, SAMPLE_RATE);
+        let mut stretch = signalsmith_stretch::Stretch::new(1, 1920, 480);
         stretch.set_transpose_factor_semitones(4.0, None);
         stretch.set_formant_factor_semitones(2.0, true);
         let mut output = Vec::new();
@@ -505,5 +531,14 @@ mod tests {
         assert!(!format_changed(initial, initial));
         assert!(format_changed(initial, (44_100, 1, SampleFormat::F32)));
         assert!(format_changed(initial, (48_000, 2, SampleFormat::F32)));
+    }
+    #[test]
+    fn voice_configuration_rejects_invalid_values() {
+        let args =
+            |window: &str, interval: &str| vec!["voice".into(), window.into(), interval.into()];
+        assert!(parse_mode(&args("1920", "480")).is_ok());
+        assert!(parse_mode(&args("0", "0")).is_err());
+        assert!(parse_mode(&args("1920", "1920")).is_err());
+        assert!(parse_mode(&args("abc", "480")).is_err());
     }
 }
