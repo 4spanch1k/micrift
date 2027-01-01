@@ -1,0 +1,13 @@
+[package]
+name = "micrift-meanvc"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Kept out of the app build until live mode works.
+[workspace]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std"] }
+rustfft = "6.4"
