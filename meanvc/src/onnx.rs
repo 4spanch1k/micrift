@@ -5,7 +5,7 @@ use std::path::Path;
 use ort::{inputs, memory::Allocator, session::Session, value::Tensor};
 
 use crate::dsp::{MEL_BINS, SPEC_BINS};
-use crate::stream::{Error, Model, BN};
+use crate::stream::{Error, Model, Reset, BN};
 
 const STEPS: usize = 3;
 const KEEP: usize = 100; // mel frames the voice model remembers; more makes it slower and slower
@@ -76,6 +76,16 @@ fn newest(cache: &[f32], have: usize, keep: usize) -> Vec<f32> {
         .flat_map(|block| &block[(have - keep) * 64..])
         .copied()
         .collect()
+}
+
+impl Reset for Onnx {
+    fn reset(&mut self) {
+        self.att.fill(0.0);
+        self.cnn.fill(0.0);
+        self.keys.clear();
+        self.values.clear();
+        self.cached = 0;
+    }
 }
 
 impl Model for Onnx {

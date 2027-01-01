@@ -24,6 +24,13 @@ pub trait Model {
     fn vocode(&mut self, mel: &[f32]) -> Result<(Vec<f32>, Vec<f32>), Error>;
 }
 
+const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// A model whose caches can be emptied.
+pub trait Reset {
+    fn reset(&mut self);
+}
+
 pub struct Stream<M> {
     model: M,
     audio: Vec<f32>,
@@ -50,11 +57,30 @@ impl<M: Model> Stream<M> {
             bn_seen: 0,
             cond: Vec::new(),
             noise: Vec::new(),
-            random: 0x9E37_79B9_7F4A_7C15,
+            random: SEED,
             offset: 0,
             history: Vec::new(),
             tail: Vec::new(),
         }
+    }
+
+    /// Forgets all audio heard so far; the model is kept.
+    pub fn reset(&mut self)
+    where
+        M: Reset,
+    {
+        self.model.reset();
+        self.audio.clear();
+        self.fbank.clear();
+        self.content_offset = OFFSET_INIT;
+        self.previous_bn.clear();
+        self.bn_seen = 0;
+        self.cond.clear();
+        self.noise.clear();
+        self.random = SEED;
+        self.offset = 0;
+        self.history.clear();
+        self.tail.clear();
     }
 
     /// Returns whatever became ready, often nothing.

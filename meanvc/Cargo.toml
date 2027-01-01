@@ -11,3 +11,7 @@ publish = false
 [dependencies]
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std"] }
 rustfft = "6.4"
+
+[dev-dependencies]
+cpal = "0.15.3"
+rtrb = "0.3.2"

@@ -2,4 +2,5 @@
 
 pub mod dsp;
 pub mod onnx;
+pub mod resample;
 pub mod stream;
