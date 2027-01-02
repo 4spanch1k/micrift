@@ -7,11 +7,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod ai;
 mod control;
 pub mod ffi;
 
 use control::Shared;
 pub use control::{Params, Snapshot, State, HISTORY};
+
+/// What the session does besides the built-in effects, fixed until it is restarted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Route {
+    /// Folder with the AI voice (ONNX Runtime, models, voice sample); replaces the voice effect.
+    pub ai: Option<std::path::PathBuf>,
+    /// Play into the default output device (headphones) instead of BlackHole.
+    pub headphones: bool,
+}
 
 const SAMPLE_RATE: u32 = 48_000;
 const QUEUE_FRAMES: usize = 4_800;
@@ -38,6 +48,7 @@ pub enum Mode {
 pub struct Engine {
     shared: Arc<Shared>,
     session: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    route: Route,
 }
 
 impl Engine {
@@ -49,6 +60,11 @@ impl Engine {
 
     pub fn set_params(&self, params: Params) {
         self.shared.set_params(params);
+    }
+
+    /// Takes effect at the next `start`.
+    pub fn set_route(&mut self, route: Route) {
+        self.route = route;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -71,10 +87,13 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let shared = Arc::clone(&self.shared);
+        let route = self.route.clone();
         shared.set_state(State::Starting);
         let handle = std::thread::spawn(move || {
             while !thread_stop.load(Ordering::Relaxed) {
-                if let Err(error) = run_streams(mode, device.as_deref(), &shared, &thread_stop) {
+                if let Err(error) =
+                    run_streams(mode, &route, device.as_deref(), &shared, &thread_stop)
+                {
                     eprintln!("{error}; retrying in 2 seconds");
                     shared.set_error(error.to_string());
                     for _ in 0..RETRY_TICKS {
@@ -138,6 +157,7 @@ pub fn has_blackhole() -> bool {
 
 fn run_streams(
     effect: Mode,
+    route: &Route,
     device: Option<&str>,
     shared: &Arc<Shared>,
     stop: &AtomicBool,
@@ -156,10 +176,28 @@ fn run_streams(
     if input_name == "BlackHole 2ch" {
         return Err("Input is BlackHole; select a physical microphone to avoid feedback".into());
     }
-    let output = host
-        .output_devices()?
-        .find(|device| device.name().is_ok_and(|name| name == "BlackHole 2ch"))
-        .ok_or("BlackHole 2ch output device not found")?;
+    let output = if route.headphones {
+        host.default_output_device()
+            .ok_or("No default output device")?
+    } else {
+        host.output_devices()?
+            .find(|device| device.name().is_ok_and(|name| name == "BlackHole 2ch"))
+            .ok_or("BlackHole 2ch output device not found")?
+    };
+    let output_name = output.name()?;
+    if route.headphones && is_loudspeaker(&output_name) {
+        return Err("Connect headphones: speakers would feed back into the mic".into());
+    }
+    if route.headphones && output_name == "BlackHole 2ch" {
+        return Err("Choose your headphones as the sound output in macOS".into());
+    }
+    // Loading takes a few seconds, so it happens before the microphone opens.
+    let ai = route.ai.as_deref().map(ai::load).transpose()?;
+    let queue_frames = if ai.is_some() {
+        ai::QUEUE_FRAMES
+    } else {
+        QUEUE_FRAMES
+    };
     let input_config = input.default_input_config()?;
     let output_config = output.default_output_config()?;
     if input_config.sample_format() != SampleFormat::F32
@@ -183,7 +221,7 @@ fn run_streams(
     );
     let input_channels = input_config.channels() as usize;
     let output_channels = output_config.channels() as usize;
-    let (mut producer, consumer) = rtrb::RingBuffer::<AudioSample>::new(QUEUE_FRAMES);
+    let (mut producer, consumer) = rtrb::RingBuffer::<AudioSample>::new(queue_frames);
     let dropped = Arc::new(AtomicU64::new(0));
     let missing = Arc::new(AtomicU64::new(0));
     shared.dropped.store(0, Ordering::Relaxed);
@@ -218,13 +256,17 @@ fn run_streams(
         None,
     )?;
     let mut voice_worker = None;
-    let mut consumer = if effect == Mode::Voice {
-        let (producer, output) = rtrb::RingBuffer::new(QUEUE_FRAMES);
+    let is_ai = ai.is_some();
+    let mut consumer = if effect == Mode::Voice || is_ai {
+        let (producer, output) = rtrb::RingBuffer::new(queue_frames);
         let running = Arc::new(AtomicBool::new(true));
         let worker_running = Arc::clone(&running);
         let worker_shared = Arc::clone(shared);
-        let handle = std::thread::spawn(move || {
-            voice_processing(consumer, producer, worker_running, worker_shared)
+        let handle = std::thread::spawn(move || match ai {
+            Some(stream) => {
+                ai::processing(stream, consumer, producer, worker_running, worker_shared)
+            }
+            None => voice_processing(consumer, producer, worker_running, worker_shared),
         });
         voice_worker = Some(VoiceWorker {
             running,
@@ -247,8 +289,11 @@ fn run_streams(
             output_progress.fetch_add(1, Ordering::Relaxed);
             let step = drift_step(consumer.slots());
             let mut measured = false;
+            if is_ai {
+                ai::drop_backlog(&mut consumer);
+            }
             for (index, frame) in data.chunks_exact_mut(output_channels).enumerate() {
-                let sample = if effect == Mode::Voice {
+                let sample = if effect == Mode::Voice || is_ai {
                     consumer.pop().ok()
                 } else {
                     resampler.next(&mut consumer, step)
@@ -290,8 +335,9 @@ fn run_streams(
     input_stream.play()?;
     output_stream.play()?;
     println!(
-        "Input: {input_name} -> BlackHole 2ch; mode: {}",
+        "Input: {input_name} -> {output_name}; mode: {}",
         match effect {
+            _ if is_ai => "AI voice",
             Mode::Bypass => "bypass",
             Mode::Gain => "gain",
             Mode::Voice if shared.denoise.load(Ordering::Relaxed) => "voice + denoise",
@@ -356,6 +402,15 @@ fn run_streams(
         {
             return Err("Default input changed".into());
         }
+        if route.headphones
+            && host
+                .default_output_device()
+                .and_then(|device| device.name().ok())
+                .as_deref()
+                != Some(&output_name)
+        {
+            return Err("Default output changed".into());
+        }
         let current_input = input.default_input_config()?;
         let current_output = output.default_output_config()?;
         if format_changed(
@@ -378,6 +433,11 @@ fn run_streams(
         previous_input = input_count;
         previous_output = output_count;
     }
+}
+
+/// Built-in speakers, by their English and Russian names.
+fn is_loudspeaker(name: &str) -> bool {
+    name.contains("Speakers") || name.contains("Динамики")
 }
 
 fn format_changed(original: (u32, u16, SampleFormat), current: (u32, u16, SampleFormat)) -> bool {

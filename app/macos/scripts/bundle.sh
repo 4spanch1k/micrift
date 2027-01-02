@@ -28,5 +28,29 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+# The AI voice goes in when its files are on this Mac. It is not in git: see voice-test.
+voice="$(cd ../.. && pwd)/voice-test"
+runtime=$(find "$voice/.venv/lib" -name 'libonnxruntime*.dylib' 2>/dev/null | head -1)
+sample="$voice/reference_mac/voice.wav"
+[ -f "$sample" ] || sample="$voice/reference/voice.opus"
+models="$voice/models/meanvc2-onnx"
+if [ -n "$runtime" ] && [ -f "$sample" ] && [ -f "$models/int8/vocoder.onnx" ]; then
+    ai="$app/Contents/Resources/ai"
+    mkdir -p "$ai"
+    cp "$runtime" "$ai/libonnxruntime.dylib"
+    for name in content_160ms dit_120ms vocoder; do cp "$models/int8/$name.onnx" "$ai/"; done
+    cp "$models"/LICENSE* "$models/NOTICE" "$ai/"
+    # The app gets only the print of the voice: not the recording, nor the large network that reads it.
+    work=$(mktemp -d)
+    ffmpeg -v error -y -i "$sample" -ac 1 -ar 16000 -f f32le "$work/voice.f32"
+    cargo run --release -q --manifest-path ../../meanvc/Cargo.toml --example voice_print -- \
+        "$runtime" "$models/int8/speaker.onnx" "$work/voice.f32" "$ai/spk.f32"
+    rm -rf "$work"
+    codesign --force --sign - "$ai/libonnxruntime.dylib"
+    echo "Included the AI voice"
+else
+    echo "Built without the AI voice (files in voice-test not found)"
+fi
+
 codesign --force --sign - "$app"
 echo "Built $PWD/$app"

@@ -9,6 +9,8 @@ struct MainView: View {
             header
             HStack(spacing: 12) {
                 VoiceMapView(point: $model.point)
+                    .disabled(model.usesAI)
+                    .opacity(model.usesAI ? 0.4 : 1)
                 inspector.frame(width: 188)
             }
             footer
@@ -36,8 +38,13 @@ struct MainView: View {
                     ForEach(model.microphones, id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.inline)
+                Picker("Send to", selection: $model.headphones) {
+                    Text("BlackHole 2ch (Discord, OBS)").tag(false)
+                    Text("Headphones (hear yourself)").tag(true)
+                }
+                .pickerStyle(.inline)
             } label: {
-                Text("\(model.microphone.isEmpty ? "No microphone" : model.microphone)  →  BlackHole 2ch")
+                Text("\(model.microphone.isEmpty ? "No microphone" : model.microphone)  →  \(model.outputName)")
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
             }
@@ -46,7 +53,7 @@ struct MainView: View {
             .padding(.horizontal, 16)
             .frame(height: 32)
             .glassPanel(cornerRadius: 16)
-            .help("Choose the microphone")
+            .help("Choose the microphone and where the voice goes")
         }
         .frame(height: 32)
     }
@@ -56,16 +63,31 @@ struct MainView: View {
             readout("Pitch", model.point.pitch)
             readout("Formant", model.point.formant)
             Divider()
-            Toggle(isOn: $model.removeNoise) {
-                Text("Remove noise").frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                Toggle(isOn: $model.aiVoice) {
+                    Text("AI voice").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disabled(model.aiFolder == nil)
+                .help(model.aiFolder == nil ? "This build has no AI voice files" : "Neural voice change")
+                Toggle(isOn: $model.removeNoise) {
+                    Text("Remove noise").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disabled(model.usesAI)
             }
             .toggleStyle(.switch)
             .tint(.green)
             Divider()
-            Text("Engine").font(.caption).foregroundStyle(.white.opacity(0.65))
-            VStack(spacing: 2) {
-                ForEach(EngineMode.allCases) { mode in
-                    engineRow(mode)
+            if model.usesAI {
+                Text("The map and engine settings do not apply to the AI voice. It adds a noticeable delay.")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Engine").font(.caption).foregroundStyle(.white.opacity(0.65))
+                VStack(spacing: 2) {
+                    ForEach(EngineMode.allCases) { mode in
+                        engineRow(mode)
+                    }
                 }
             }
             Spacer(minLength: 0)

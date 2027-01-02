@@ -3,7 +3,11 @@
 
 use std::{env, fs, path::Path, time::Instant};
 
-use micrift_meanvc::{onnx::Onnx, stream::Error, stream::Stream};
+use micrift_meanvc::{
+    onnx::{voice_print, Onnx},
+    stream::Error,
+    stream::Stream,
+};
 
 fn read(path: &str) -> Result<Vec<f32>, Error> {
     Ok(fs::read(path)?
@@ -19,7 +23,9 @@ fn main() -> Result<(), Error> {
     let [library, models, voice, input, output] = &args[..] else {
         return Err("expected: library models voice.f32 in.f32 out.f32".into());
     };
-    let model = Onnx::load(Path::new(library), Path::new(models), &read(voice)?)?;
+    let (library, models) = (Path::new(library), Path::new(models));
+    let print = voice_print(library, &models.join("speaker.onnx"), &read(voice)?)?;
+    let model = Onnx::load(library, models, print)?;
     let mut stream = Stream::new(model);
     let mut audio = read(input)?;
     audio.extend([0.0; 8000]);

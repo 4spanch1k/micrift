@@ -22,7 +22,7 @@ use cpal::{
     BufferSize, Device, SampleRate, StreamConfig,
 };
 use micrift_meanvc::{
-    onnx::Onnx,
+    onnx::{voice_print, Onnx},
     resample::LowPass,
     stream::{Error, Stream},
 };
@@ -89,11 +89,15 @@ fn main() -> Result<(), Error> {
     println!("Микрофон: {input_name}\nЗвук в:   {output_name}\nЗагружаю модель...");
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../voice-test");
-    let model = Onnx::load(
-        &library(&root.join(".venv")).ok_or("ONNX Runtime not found in voice-test/.venv")?,
-        &root.join("models/meanvc2-onnx/int8"),
+    let library =
+        library(&root.join(".venv")).ok_or("ONNX Runtime not found in voice-test/.venv")?;
+    let models = root.join("models/meanvc2-onnx/int8");
+    let print = voice_print(
+        &library,
+        &models.join("speaker.onnx"),
         &voice_sample(&root)?,
     )?;
+    let model = Onnx::load(&library, &models, print)?;
     let mut stream = Stream::new(model);
     stream.feed(&[0.0; 16_000])?; // the first run of each model is slow
     stream.reset();

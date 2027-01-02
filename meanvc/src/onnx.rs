@@ -46,20 +46,27 @@ fn number(value: i64) -> Result<Tensor<i64>, Error> {
     Ok(Tensor::from_array(([0_usize; 0], vec![value]))?)
 }
 
+/// The 256 numbers that describe a voice, from 16 kHz audio in -1..1. The network that makes
+/// them is the largest of all and is needed only here, so it can run ahead of time.
+pub fn voice_print(library: &Path, speaker: &Path, voice: &[f32]) -> Result<Vec<f32>, Error> {
+    ort::init_from(library.to_string_lossy().into_owned()).commit()?;
+    let mut model = Session::builder()?
+        .with_intra_threads(4)?
+        .commit_from_file(speaker)?;
+    let wave: Vec<f32> = voice.iter().map(|x| x * (32768.0 / 32767.0)).collect();
+    let out = model.run(inputs!["wave" => floats([1, wave.len()], &wave)?])?;
+    Ok(out[0].try_extract_tensor::<f32>()?.1.to_vec())
+}
+
 impl Onnx {
-    /// `library` is `libonnxruntime.dylib`; `folder` holds the int8 models; `voice` is 16 kHz audio in -1..1.
-    pub fn load(library: &Path, folder: &Path, voice: &[f32]) -> Result<Self, Error> {
+    /// `library` is `libonnxruntime.dylib`; `folder` holds the int8 models; `voice` is a [`voice_print`].
+    pub fn load(library: &Path, folder: &Path, voice: Vec<f32>) -> Result<Self, Error> {
         ort::init_from(library.to_string_lossy().into_owned()).commit()?;
-        let mut speaker = session(folder, "speaker.onnx")?;
-        let wave: Vec<f32> = voice.iter().map(|x| x * (32768.0 / 32767.0)).collect();
-        let out = speaker.run(inputs!["wave" => floats([1, wave.len()], &wave)?])?;
-        let embedding = out[0].try_extract_tensor::<f32>()?.1.to_vec();
-        drop(out);
         Ok(Self {
             content: session(folder, "content_160ms.onnx")?,
             dit: session(folder, "dit_120ms.onnx")?,
             vocoder: session(folder, "vocoder.onnx")?,
-            speaker: embedding,
+            speaker: voice,
             att: vec![0.0; ATT.iter().product()],
             cnn: vec![0.0; CNN.iter().product()],
             keys: Vec::new(),

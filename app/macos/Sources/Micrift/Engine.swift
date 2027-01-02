@@ -15,7 +15,13 @@ final class Engine {
     // Lives as long as the app; the process exit releases the audio devices.
     private let handle = micrift_engine_new()!
 
-    func start(device: String) { micrift_engine_start(handle, device) }
+    func start(device: String, aiFolder: String?, headphones: Bool) {
+        if let aiFolder {
+            micrift_engine_start(handle, device, aiFolder, headphones)
+        } else {
+            micrift_engine_start(handle, device, nil, headphones)
+        }
+    }
     func stop() { micrift_engine_stop(handle) }
 
     func set(_ params: MicriftParams) {

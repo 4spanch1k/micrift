@@ -23,6 +23,18 @@ final class AppModel {
         didSet { defaults.set(removeNoise, forKey: "removeNoise") }
     }
     var muted = false
+    /// The neural voice instead of pitch and formant shifting.
+    var aiVoice = UserDefaults.standard.bool(forKey: "aiVoice") {
+        didSet { defaults.set(aiVoice, forKey: "aiVoice") }
+    }
+    /// Listen yourself instead of sending to BlackHole.
+    var headphones = UserDefaults.standard.bool(forKey: "headphones") {
+        didSet { defaults.set(headphones, forKey: "headphones") }
+    }
+    /// Present when the app was bundled with the AI voice files.
+    let aiFolder: String? = Bundle.main.resourceURL
+        .map { $0.appending(path: "ai").path(percentEncoded: false) }
+        .flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
     /// True while Space is held to compare with the unprocessed voice.
     var comparing = false
     /// Empty when there is none. Falls back to another while the chosen one is unplugged.
@@ -42,7 +54,13 @@ final class AppModel {
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var choosingAutomatically = false
     @ObservationIgnored private let engine = Engine()
-    @ObservationIgnored private var activeMicrophone: String?
+    @ObservationIgnored private var activeRoute: Route?
+
+    private struct Route: Equatable {
+        var microphone: String
+        var aiFolder: String?
+        var headphones: Bool
+    }
 
     init() {
         refreshDevices()
@@ -61,17 +79,19 @@ final class AppModel {
         }
     }
 
-    var voiceName: String { VoicePreset.matching(point)?.name ?? "Custom" }
+    var usesAI: Bool { aiVoice && aiFolder != nil }
+    var voiceName: String { usesAI ? "AI" : VoicePreset.matching(point)?.name ?? "Custom" }
+    var outputName: String { headphones ? "Headphones" : "BlackHole 2ch" }
     var isLive: Bool { engineStatus.state == .running }
 
     /// What the engine is doing, or what stops it from running.
     var engineLine: String {
         if micAccess != .authorized { return "Microphone access needed" }
-        if !hasBlackHole { return "Install BlackHole 2ch" }
+        if !hasBlackHole && !headphones { return "Install BlackHole 2ch" }
         if microphone.isEmpty { return "No microphone" }
         switch engineStatus.state {
         case .stopped: return "Not running"
-        case .starting: return "Starting…"
+        case .starting: return usesAI ? "Loading the AI voice…" : "Starting…"
         case .failed: return engineStatus.error
         case .running:
             let lost = engineStatus.dropped + engineStatus.missing
@@ -128,10 +148,18 @@ final class AppModel {
             muted: muted
         ))
 
-        let wanted = UserDefaults.standard.bool(forKey: "setupDone") && setupComplete ? microphone : nil
-        if wanted != activeMicrophone {
-            activeMicrophone = wanted
-            if let wanted { engine.start(device: wanted) } else { engine.stop() }
+        let ready = UserDefaults.standard.bool(forKey: "setupDone") && micAccess == .authorized
+            && !microphone.isEmpty && (hasBlackHole || headphones)
+        let wanted = ready
+            ? Route(microphone: microphone, aiFolder: usesAI ? aiFolder : nil, headphones: headphones)
+            : nil
+        if wanted != activeRoute {
+            activeRoute = wanted
+            if let wanted {
+                engine.start(device: wanted.microphone, aiFolder: wanted.aiFolder, headphones: wanted.headphones)
+            } else {
+                engine.stop()
+            }
         }
 
         let status = engine.status()

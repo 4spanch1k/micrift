@@ -1,7 +1,7 @@
 //! C interface used by the macOS app. See `app/macos/Sources/CMicrift/include/micrift.h`,
 //! which must stay in step with this file.
 
-use crate::{Engine, Mode, Params};
+use crate::{Engine, Mode, Params, Route};
 use std::ffi::{c_char, CStr};
 
 #[repr(C)]
@@ -38,17 +38,29 @@ pub unsafe extern "C" fn micrift_engine_free(engine: *mut Engine) {
 }
 
 /// # Safety
-/// `engine` must be live; `device` is null or a NUL-terminated string.
+/// `engine` must be live; `device` and `ai_folder` are null or NUL-terminated strings.
 /// Calls on one engine must not overlap.
 #[no_mangle]
-pub unsafe extern "C" fn micrift_engine_start(engine: *mut Engine, device: *const c_char) {
+pub unsafe extern "C" fn micrift_engine_start(
+    engine: *mut Engine,
+    device: *const c_char,
+    ai_folder: *const c_char,
+    headphones: bool,
+) {
     let Some(engine) = (unsafe { engine.as_mut() }) else {
         return;
     };
-    let device = (!device.is_null()).then(|| {
-        unsafe { CStr::from_ptr(device) }
-            .to_string_lossy()
-            .into_owned()
+    let string = |text: *const c_char| {
+        (!text.is_null()).then(|| {
+            unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    };
+    let device = string(device);
+    engine.set_route(Route {
+        ai: string(ai_folder).map(Into::into),
+        headphones,
     });
     engine.start(Mode::Voice, device);
 }

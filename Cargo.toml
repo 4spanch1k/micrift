@@ -9,6 +9,7 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 cpal = "0.15.3"
+micrift-meanvc = { path = "meanvc" }
 nnnoiseless = { version = "=0.5.2", default-features = false }
 rtrb = "0.3.2"
 signalsmith-stretch = "=0.1.3"
